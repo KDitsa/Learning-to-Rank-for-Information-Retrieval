@@ -9,15 +9,15 @@ dense semantic retrieval, and machine-learning-based reranking.
 This project explores three ranking models:
 
 -   **Pairwise Linear SVM**
--   **XGBoost Rank:Pairwise**
+-   **XGBoost Rank Pairwise**
 -   **LightGBM LambdaMART**
 
 It also evaluates three candidate-retrieval strategies:
 
--   **BM25** --- lexical retrieval based on term matching.
--   **Dense retrieval** --- semantic retrieval using
+-   **BM25** : lexical retrieval based on term matching.
+-   **Dense retrieval** : semantic retrieval using
     sentence-transformer embeddings and FAISS.
--   **Hybrid retrieval** --- combines BM25 and dense rankings using
+-   **Hybrid retrieval** : combines BM25 and dense rankings using
     Reciprocal Rank Fusion (RRF).
 
 The final search pipeline retrieves an initial candidate set with hybrid
@@ -29,33 +29,6 @@ retrieval and reranks those candidates with a trained LambdaMART model.
 
 ![System Architecture](./images/architecture.png)
 
-``` text
-                         Cranfield collection
-                                  |
-                     +------------+------------+
-                     |                         |
-                Documents                    Queries
-                     |                         |
-              Preprocessing              Preprocessing
-                     |                         |
-           Processed document text      Processed query text
-                     |                         |
-           +---------+----------+              |
-           |                    |              |
-        BM25 index        MiniLM embeddings    |
-           |                    |              |
-           +---------+----------+              |
-                     |                         |
-             Reciprocal Rank Fusion (RRF) <----+
-                     |
-             Top 100 candidates
-                     |
-          Extract 110 ranking features
-                     |
-            Trained LambdaMART model
-                     |
-              Ranked results
-```
 
 The final `main.py` pipeline uses hybrid retrieval to obtain candidates,
 then applies LambdaMART to reorder them. The dense component uses
@@ -543,33 +516,26 @@ with `k=60`, and the MiniLM model
 
 ---
 
-## 11. Limitations and future work
+## 11. Limitations and Future Work
 
--   The reported improvements from hybrid retrieval plus LambdaMART are
-    modest.
--   The final reranking pipeline has higher measured latency than
-    LambdaMART alone in the reported experiment.
--   Candidate Recall@100 shows that the candidate-generation stage does
-    not retrieve every judged relevant document.
--   Statistical significance was not established for the model
-    comparisons recorded in the project.
--   The dependency versions are not pinned in the supplied
-    `requirements.txt`; using a tested environment or a pinned
-    requirements file would improve reproducibility.
--   Future experiments could explore additional embedding models,
-    candidate-pool sizes, feature sets, and ranking-model parameters.
--   Evaluation should continue to use clearly stated cutoffs and
-    consistent test splits.
+Although the proposed system demonstrates the benefits of combining lexical retrieval, semantic retrieval, and learning-to-rank, some limitations remain:
+
+- The improvements achieved by Hybrid Retrieval + LambdaMART over standalone LambdaMART are modest.
+- The final reranking pipeline has higher measured latency because it combines BM25 retrieval, dense retrieval, and LambdaMART reranking.
+- Candidate Recall@100 indicates that the retrieval stage does not identify every judged relevant document, which limits the documents available to the reranking model.
+- The system depends on the quality of the sentence-transformer embeddings and the selected candidate-pool size.
+- Future work could explore stronger embedding models, improved query representations, larger candidate pools, additional ranking features, and further hyperparameter optimization.
+- Further experiments could investigate ways to improve semantic retrieval while reducing retrieval and reranking latency.
 
 ---
 
 ## 12. Conclusion
 
-This project implements a Cranfield-based learning-to-rank workflow,
-compares pairwise and listwise ranking approaches, evaluates lexical,
-dense, and hybrid retrieval, and combines hybrid candidate retrieval
-with LambdaMART reranking. The recorded experiments show that hybrid
-retrieval performs best on several retrieval metrics, while the final
-hybrid reranking pipeline gives small improvements over LambdaMART alone
-at the cost of increased latency.
+This project implements a learning-to-rank information retrieval system using the Cranfield collection. It explores pairwise and listwise ranking approaches, compares traditional lexical retrieval with dense semantic retrieval, and combines them through a hybrid retrieval strategy.
+
+An important outcome of this work is the ability to retrieve documents based not only on exact keyword matches but also on **semantic similarity**. Dense retrieval using the Sentence-Transformer model helps identify potentially relevant documents even when they use different words or expressions to describe concepts related to the query. By combining dense retrieval with BM25 through Reciprocal Rank Fusion (RRF), the hybrid approach captures both keyword-based and semantic relevance.
+
+The experimental results show that hybrid retrieval achieves the strongest overall performance across several retrieval metrics. The final Hybrid Retrieval + LambdaMART pipeline also achieves small improvements over standalone LambdaMART across the reported ranking metrics, although these improvements have not been established as statistically significant.
+
+Overall, the project demonstrates how combining **lexical matching, semantic understanding, and machine-learned ranking** can create a more flexible information retrieval system. It provides a foundation for further improvements in semantic search quality, ranking effectiveness, and computational efficiency.
 
