@@ -7,3 +7,7 @@ pandas
 numpy
 scikit-learn
 scipy
+rank-bm25
+pytest
+sentence_transformers
+faiss-cpu

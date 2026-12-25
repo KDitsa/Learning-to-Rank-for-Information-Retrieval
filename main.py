@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 import argparse
@@ -9,87 +10,128 @@ import numpy as np
 import pandas as pd
 
 from preprocessing import preprocess_text
+from feature_extraction import FeatureExtractor
 
-from feature_extraction import (
-    FEATURE_NAMES,
-    FeatureExtractor,
-)
+from retrieval.bm25_retriever import BM25Retriever
+from retrieval.dense_retriever import DenseRetriever
+from retrieval.hybrid_retriever import HybridRetriever
+
 
 ROOT = Path(__file__).resolve().parent
 
-PROCESSED_DIR = (ROOT / "data" / "preprocessed")
-DOCUMENTS_PATH = (PROCESSED_DIR / "documents_processed.csv")
+PROCESSED_DIR = ROOT / "data" / "preprocessed"
+PROCESSED_CSV = PROCESSED_DIR / "documents_processed.csv"
+ORIGINAL_CSV = ROOT / "data" / "unprocessed" / "documents.csv"
 
-MODEL_DIR = (ROOT / "model" / "lambdamart")
-MODEL_PATH = (MODEL_DIR / "lambdamart_model.joblib")
-METADATA_PATH = (MODEL_DIR / "model_metadata.json")
+MODEL_DIR = ROOT / "model" / "lambdamart"
+MODEL_PATH = MODEL_DIR / "lambdamart_model.joblib"
+METADATA_PATH = MODEL_DIR / "model_metadata.json"
 
-OUTPUT_PATH = (ROOT / "lambdamart_query_results.txt")
+OUTPUT_PATH = ROOT / "hybrid_lambdamart_query_results.txt"
 
 DEFAULT_TOP_K = 10
+CANDIDATE_K = 100
+RRF_K = 60
+
+MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+BATCH_SIZE = 32
+
+
+def normalize_id(value):
+    if pd.isna(value):
+        raise ValueError("Missing document ID.")
+
+    if isinstance(value, (float, np.floating)) and value.is_integer():
+        return str(int(value))
+
+    return str(value).strip()
 
 
 def load_model():
     print("Loading trained LambdaMART model...")
 
     if not MODEL_PATH.exists():
+        raise FileNotFoundError(f"Model not found: {MODEL_PATH}")
+
+    if not METADATA_PATH.exists():
         raise FileNotFoundError(
-            f"Model not found: {MODEL_PATH}"
+            f"Model metadata not found: {METADATA_PATH}"
         )
 
     model = joblib.load(MODEL_PATH)
 
-    # Use the feature order established by training.
-    feature_columns = list(FEATURE_NAMES)
+    with METADATA_PATH.open("r", encoding="utf-8") as source:
+        metadata = json.load(source)
 
-    if METADATA_PATH.exists():
-        with METADATA_PATH.open("r", encoding="utf-8") as source:
-            metadata = json.load(source)
+    feature_columns = metadata.get("feature_columns")
 
-        if "feature_columns" in metadata:
-            saved_columns = metadata["feature_columns"]
+    if not feature_columns:
+        raise ValueError(
+            "Feature columns not found in model metadata."
+        )
 
-            if saved_columns != feature_columns:
-                raise ValueError(
-                    "Feature order mismatch between "
-                    "training metadata and feature extractor."
-                )
+    expected_features = getattr(model, "n_features_in_", None)
 
-        print("Training metadata loaded.")
-        if "best_parameters" in metadata:
-            print("Selected parameters:", metadata["best_parameters"])
-
-    # Check the number of features expected by the model.
-    expected_features = getattr(
-        model,
-        "n_features_in_",
-        None,
-    )
-
-    if (expected_features is not None and expected_features != len(feature_columns)):
+    if (
+        expected_features is not None
+        and expected_features != len(feature_columns)
+    ):
         raise ValueError(
             f"Model expects {expected_features} features, "
-            f"but feature extractor provides "
-            f"{len(feature_columns)}."
+            f"but metadata contains {len(feature_columns)}."
         )
 
     print("LambdaMART model loaded successfully.")
-    print("Features:", len(feature_columns))
+    print("Number of features:", len(feature_columns))
 
     return model, feature_columns
 
 
 def load_documents():
-    print("\nLoading Cranfield documents...")
+    print("\nLoading document collection...")
 
-    if not DOCUMENTS_PATH.exists():
+    if not PROCESSED_CSV.exists():
         raise FileNotFoundError(
-            f"Processed documents not found: {DOCUMENTS_PATH}"
+            f"Processed documents not found: {PROCESSED_CSV}"
         )
 
     extractor = FeatureExtractor.from_processed(PROCESSED_DIR)
+
     print("Documents loaded:", extractor.num_documents)
+
     return extractor
+
+
+def initialize_hybrid():
+    print("\nInitialising BM25 retriever...")
+
+    if not PROCESSED_CSV.exists():
+        raise FileNotFoundError(PROCESSED_CSV)
+
+    bm25 = BM25Retriever.from_csv(PROCESSED_CSV)
+
+    print("\nInitialising dense retriever...")
+
+    if not ORIGINAL_CSV.exists():
+        raise FileNotFoundError(ORIGINAL_CSV)
+
+    dense = DenseRetriever.from_csv(
+        csv_path=ORIGINAL_CSV,
+        model_name=MODEL_NAME,
+        batch_size=BATCH_SIZE
+    )
+
+    print("\nInitialising hybrid retriever...")
+
+    hybrid = HybridRetriever(
+        bm25_retriever=bm25,
+        dense_retriever=dense,
+        rrf_k=RRF_K
+    )
+
+    print("\nHybrid retriever initialised successfully.")
+
+    return hybrid
 
 
 def process_query(query):
@@ -100,23 +142,63 @@ def process_query(query):
 
 
 def rank_documents(
+    query,
     query_tokens,
     model,
     extractor,
     feature_columns,
+    hybrid
 ):
     if not query_tokens:
         return pd.DataFrame(
-            columns=["document_id", "score"]
+            columns=["rank", "document_id", "score"]
         )
+
+    # Step 1: Retrieve candidate documents using hybrid retrieval.
+
+    print("\nRetrieving hybrid candidates...")
+
+    candidates = hybrid.retrieve(
+        query,
+        top_k=CANDIDATE_K,
+        candidate_k=CANDIDATE_K
+    )
+
+    if not candidates:
+        print("No candidates retrieved.")
+
+        return pd.DataFrame(
+            columns=["rank", "document_id", "score"]
+        )
+
+    # Map normalised document IDs to the original IDs used by the feature extractor.
+
+    document_id_map = {
+        normalize_id(doc_id): doc_id
+        for doc_id in extractor.document_ids
+    }
+
+    # Step 2: Extract LambdaMART features for candidates only.
 
     feature_rows = []
     document_ids = []
 
-    for doc_id in extractor.document_ids:
-        features = extractor.extract(query_tokens, doc_id,)
+    for candidate in candidates:
 
-        # Preserve the exact training feature order.
+        candidate_id = normalize_id(
+            candidate["document_id"]
+        )
+
+        if candidate_id not in document_id_map:
+            continue
+
+        doc_id = document_id_map[candidate_id]
+
+        features = extractor.extract(
+            query_tokens,
+            doc_id
+        )
+
         feature_rows.append([
             features[name]
             for name in feature_columns
@@ -124,23 +206,37 @@ def rank_documents(
 
         document_ids.append(doc_id)
 
+    if not feature_rows:
+        print("No matching documents found in feature extractor.")
+
+        return pd.DataFrame(
+            columns=["rank", "document_id", "score"]
+        )
+
+    # Step 3: Build feature matrix in training feature order.
+
     X = pd.DataFrame(
         feature_rows,
         columns=feature_columns,
-        dtype=np.float64,
+        dtype=np.float64
     )
-
-    if X.shape != (len(document_ids), len(feature_columns),):
-        raise ValueError(
-            "Unexpected feature matrix dimensions."
-        )
 
     if not np.isfinite(X.to_numpy()).all():
         raise ValueError(
             "Feature matrix contains NaN or infinite values."
         )
 
-    scores = np.asarray(model.predict(X)).reshape(-1)
+    # Step 4: Rerank candidates using LambdaMART.
+
+    print(
+        f"Reranking {len(document_ids)} candidate documents "
+        "using LambdaMART..."
+    )
+
+    scores = np.asarray(
+        model.predict(X)
+    ).reshape(-1)
+
     if len(scores) != len(document_ids):
         raise ValueError(
             "Prediction count does not match document count."
@@ -153,46 +249,42 @@ def rank_documents(
 
     results = pd.DataFrame({
         "document_id": document_ids,
-        "score": scores,
+        "score": scores
     })
 
     results = results.sort_values(
         by=["score", "document_id"],
         ascending=[False, True],
-        kind="stable",
+        kind="stable"
     ).reset_index(drop=True)
 
     results.insert(
         0,
         "rank",
-        np.arange(1, len(results) + 1),
+        np.arange(1, len(results) + 1)
     )
 
     return results
 
 
-def save_results(
-    results,
-    output_path,
-):
+def save_results(results, output_path):
     output_path = Path(output_path)
-    output_path.parent.mkdir(parents=True, exist_ok=True,)
+
+    output_path.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
     with output_path.open("w", encoding="utf-8") as output:
         for doc_id in results["document_id"]:
-            output.write(
-                f"{int(doc_id)}\n"
-            )
+            output.write(f"{int(doc_id)}\n")
 
     print("\nResults saved to:", output_path)
 
 
-def display_results(
-    results,
-    query,
-    query_tokens,
-):
+def display_results(results, query, query_tokens):
     print("\n" + "=" * 75)
-    print("LAMBDAMART RANKED SEARCH RESULTS")
+    print("HYBRID RETRIEVAL + LAMBDAMART SEARCH RESULTS")
     print("=" * 75)
 
     print("\nOriginal query:", query)
@@ -203,7 +295,10 @@ def display_results(
         return
 
     print("\nRanked documents:\n")
-    print(results.head(20).to_string(index=False))
+
+    print(
+        results.to_string(index=False)
+    )
 
 
 def search_single_query(
@@ -211,21 +306,39 @@ def search_single_query(
     model,
     extractor,
     feature_columns,
+    hybrid,
     top_k,
-    output_path,
+    output_path
 ):
     query_tokens = process_query(query)
 
     if not query_tokens:
-        print("\nNo searchable terms remain after preprocessing.")
+        print(
+            "\nNo searchable terms remain after preprocessing."
+        )
         return
 
-    results = rank_documents(query_tokens, model, extractor, feature_columns)
+    results = rank_documents(
+        query,
+        query_tokens,
+        model,
+        extractor,
+        feature_columns,
+        hybrid
+    )
 
-    # Select top-K documents.
     results = results.head(top_k)
-    display_results(results, query, query_tokens)
-    save_results(results, output_path)
+
+    display_results(
+        results,
+        query,
+        query_tokens
+    )
+
+    save_results(
+        results,
+        output_path
+    )
 
 
 def search_query_file(
@@ -233,16 +346,18 @@ def search_query_file(
     model,
     extractor,
     feature_columns,
+    hybrid,
     top_k,
-    output_path,
+    output_path
 ):
     query_file = Path(query_file)
+
     if not query_file.exists():
         raise FileNotFoundError(
             f"Query file not found: {query_file}"
         )
 
-    with query_file.open("r", encoding="utf-8",) as source:
+    with query_file.open("r", encoding="utf-8") as source:
         queries = [
             line.strip()
             for line in source
@@ -255,61 +370,132 @@ def search_query_file(
         )
 
     output_path = Path(output_path)
-    output_path.parent.mkdir(parents=True, exist_ok=True,)
 
-    with output_path.open("w",encoding="utf-8",) as output:
-        for query_number, query in enumerate(queries, start=1):
-            print(f"\nProcessing query {query_number}/{len(queries)}")
+    output_path.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    with output_path.open(
+        "w",
+        encoding="utf-8"
+    ) as output:
+
+        for query_number, query in enumerate(
+            queries,
+            start=1
+        ):
+            print(
+                f"\nProcessing query "
+                f"{query_number}/{len(queries)}"
+            )
+
             query_tokens = process_query(query)
-            output.write(f"Query {query_number}: {query}\n")
+
+            output.write(
+                f"Query {query_number}: {query}\n"
+            )
 
             if not query_tokens:
                 print("Skipping: no searchable terms.")
-                output.write("No searchable terms.\n\n")
+
+                output.write(
+                    "No searchable terms.\n\n"
+                )
+
                 continue
 
-            results = rank_documents(query_tokens, model, extractor, feature_columns)
+            results = rank_documents(
+                query,
+                query_tokens,
+                model,
+                extractor,
+                feature_columns,
+                hybrid
+            )
+
             results = results.head(top_k)
 
             for doc_id in results["document_id"]:
                 output.write(f"{int(doc_id)}\n")
+
             output.write("\n")
 
-            print(f"Completed query {query_number}.")
+            print(
+                f"Completed query {query_number}."
+            )
 
-    print("\nBatch results saved to:", output_path,)
+    print("\nBatch results saved to:", output_path)
 
 
 def main():
+    parser = argparse.ArgumentParser(
+        description=(
+            "Cranfield Information Retrieval using "
+            "Hybrid Retrieval and LambdaMART"
+        )
+    )
 
-    parser = argparse.ArgumentParser(description=("Cranfield Information Retrieval using the tuned LambdaMART model"))
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--query", type=str, help="Free-text search query")
-    group.add_argument("--query-file", type=Path, help="File containing one query per line")
-    parser.add_argument("--top-k", type=int, default=DEFAULT_TOP_K, help="Number of top documents to retrieve")
-    parser.add_argument("--output", type=Path, default=OUTPUT_PATH, help="Output file for ranked document IDs")
+
+    group.add_argument(
+        "--query",
+        type=str,
+        help="Free-text search query"
+    )
+
+    group.add_argument(
+        "--query-file",
+        type=Path,
+        help="File containing one query per line"
+    )
+
+    parser.add_argument(
+        "--top-k",
+        type=int,
+        default=DEFAULT_TOP_K,
+        help="Number of final documents to retrieve"
+    )
+
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=OUTPUT_PATH,
+        help="Output file for ranked document IDs"
+    )
+
     args = parser.parse_args()
 
     if args.top_k <= 0:
         parser.error("--top-k must be positive.")
 
-    # Load the trained model.
+    # Load trained LambdaMART model.
+
     model, feature_columns = load_model()
 
-    # Load the processed document collection.
+    # Load documents and feature extractor.
+
     extractor = load_documents()
+
+    # Initialise BM25, Dense and Hybrid retrieval.
+
+    hybrid = initialize_hybrid()
 
     print("\nSearch system initialized successfully.")
 
     if args.query_file is None:
+
         query = args.query
+
         if query is None:
+
             print("\nEnter a free-text query.")
             print("Type 'exit' or 'quit' to close.")
 
             while True:
                 try:
                     query = input("\nQuery> ").strip()
+
                 except (EOFError, KeyboardInterrupt):
                     print("\nExiting search system.")
                     break
@@ -322,18 +508,47 @@ def main():
                     continue
 
                 try:
-                    search_single_query(query, model, extractor, feature_columns, args.top_k, args.output)
+                    search_single_query(
+                        query,
+                        model,
+                        extractor,
+                        feature_columns,
+                        hybrid,
+                        args.top_k,
+                        args.output
+                    )
+
                 except Exception as error:
                     print(f"\nSearch error: {error}")
 
         else:
+
             if not query.strip():
                 parser.error("Query cannot be empty.")
-            search_single_query(query, model, extractor, feature_columns, args.top_k, args.output)
+
+            search_single_query(
+                query,
+                model,
+                extractor,
+                feature_columns,
+                hybrid,
+                args.top_k,
+                args.output
+            )
 
     else:
+
         try:
-            search_query_file(args.query_file, model, extractor, feature_columns, args.top_k, args.output)
+            search_query_file(
+                args.query_file,
+                model,
+                extractor,
+                feature_columns,
+                hybrid,
+                args.top_k,
+                args.output
+            )
+
         except (ValueError, FileNotFoundError) as error:
             parser.error(str(error))
 

@@ -1,4 +1,8 @@
 model/model_comparison/ranked_test_documents.csv
 data/features/
 lambdamart_query_results.txt
-__pycache__
+hybrid_lambdamart_query_results.txt
+__pycache__/
+.pytest_cache/
+venv/
+*.pyc
