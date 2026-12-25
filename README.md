@@ -1,45 +1,70 @@
 # Learning to Rank for Information Retrieval using the Cranfield Dataset
 
-An end-to-end Machine Learning-based Information Retrieval system that learns to rank documents according to their relevance to a given query.
+A learning-to-rank (LTR) information retrieval project using the
+Cranfield collection. The system combines traditional lexical retrieval,
+dense semantic retrieval, and machine-learning-based reranking.
 
-This project implements and compares three Learning-to-Rank (LTR) algorithms:
+## 1. Overview
 
-- **Pairwise Linear SVM**
-- **XGBoost Rank:Pairwise**
-- **LightGBM LambdaMART**
+This project explores three ranking models:
 
-The models are trained and evaluated using the Cranfield Information Retrieval Test Collection. After comparing their performance, the trained **LightGBM LambdaMART model** is selected for the final search application.
+-   **Pairwise Linear SVM**
+-   **XGBoost Rank:Pairwise**
+-   **LightGBM LambdaMART**
 
-The application supports free-text queries and retrieves the top-K most relevant documents from the Cranfield collection.
+It also evaluates three candidate-retrieval strategies:
 
----
+-   **BM25** --- lexical retrieval based on term matching.
+-   **Dense retrieval** --- semantic retrieval using
+    sentence-transformer embeddings and FAISS.
+-   **Hybrid retrieval** --- combines BM25 and dense rankings using
+    Reciprocal Rank Fusion (RRF).
 
-## 1. Project Overview
-
-Traditional Information Retrieval (IR) methods, such as TF-IDF and BM25, rely on predefined scoring functions to rank documents. Learning-to-Rank approaches use machine learning to learn ranking patterns from query-document features and relevance judgments.
-
-This project implements a complete Learning-to-Rank pipeline:
-
-1. Preprocess the Cranfield documents and queries.
-2. Extract numerical features from query-document pairs.
-3. Construct a labeled dataset using relevance judgments.
-4. Train three Learning-to-Rank models.
-5. Tune model hyperparameters using cross-validation.
-6. Evaluate and compare model performance.
-7. Select the best-performing model based on ranking performance.
-8. Integrate the selected model into a free-text document search application.
-
-### Models Implemented
-
-| Model | Ranking Approach |
-|---|---|
-| Pairwise Linear SVM | Pairwise learning |
-| XGBoost Rank:Pairwise | Gradient-boosted pairwise ranking |
-| LightGBM LambdaMART | LambdaRank-based ranking |
+The final search pipeline retrieves an initial candidate set with hybrid
+retrieval and reranks those candidates with a trained LambdaMART model.
 
 ---
 
-## 2. Dataset
+## 2. System architecture
+
+![System Architecture](./images/architecture.png)
+
+``` text
+                         Cranfield collection
+                                  |
+                     +------------+------------+
+                     |                         |
+                Documents                    Queries
+                     |                         |
+              Preprocessing              Preprocessing
+                     |                         |
+           Processed document text      Processed query text
+                     |                         |
+           +---------+----------+              |
+           |                    |              |
+        BM25 index        MiniLM embeddings    |
+           |                    |              |
+           +---------+----------+              |
+                     |                         |
+             Reciprocal Rank Fusion (RRF) <----+
+                     |
+             Top 100 candidates
+                     |
+          Extract 110 ranking features
+                     |
+            Trained LambdaMART model
+                     |
+              Ranked results
+```
+
+The final `main.py` pipeline uses hybrid retrieval to obtain candidates,
+then applies LambdaMART to reorder them. The dense component uses
+`sentence-transformers/all-MiniLM-L6-v2`; FAISS is used as the vector
+index.
+
+---
+
+## 3. Dataset
 
 This project uses the **Cranfield Information Retrieval Test Collection**, a benchmark dataset commonly used for evaluating information retrieval systems.
 
@@ -55,9 +80,10 @@ The collection contains:
 - A query collection containing information needs expressed as queries.
 - Relevance judgments (qrels) describing the relevance of documents to queries.
 
-### Relevance Labels
 
-The original Cranfield judgments use codes 1 to 4, where **1 is the most relevant** (a complete answer) and 4 is the least (minimum interest). Because ranking metrics and the models treat larger values as more relevant, the labels are remapped in `build_dataset.py`:
+### Relevance-label mapping
+
+The project maps the original Cranfield relevance labels using:
 
 | Original code | Meaning | Label used |
 |---:|---|---:|
@@ -71,16 +97,16 @@ The original Cranfield judgments use codes 1 to 4, where **1 is the most relevan
 
 ---
 
-## 3. Installation and Setup
+## 4. Installation and Setup
 
-### 3.1 Clone the Repository
+### 4.1 Clone the Repository
 
 ```bash
 git clone <repository-url>
 cd <repository-directory>
 ```
 
-### 3.2 Create a Virtual Environment
+### 4.2 Create a Virtual Environment
 
 ```bash
 python -m venv venv
@@ -100,7 +126,7 @@ venv\Scripts\activate
 source venv/bin/activate
 ```
 
-### 3.3 Install Dependencies
+### 4.3 Install Dependencies
 
 ```bash
 pip install -r requirements.txt
@@ -108,41 +134,51 @@ pip install -r requirements.txt
 
 ---
 
-## 4. Data Preprocessing
+## 5. Data preparation
 
-The preprocessing stage prepares the raw Cranfield documents and queries for feature extraction.
-
-It applies consistent text-processing operations, including:
-
-- Unicode normalization using NFKC.
-- Tokenization.
-- Stopword removal.
-- Porter stemming.
-
-The same preprocessing pipeline is used for documents, training queries, and free-text queries submitted to the search application.
+### 5.1 Create the unprocessed CSV files
 
 Run:
 
-```bash
+``` bash
+python retrieval/create_unprocessed_csv.py
+```
+
+This creates:
+
+``` text
+data/unprocessed/documents.csv
+data/unprocessed/queries.csv
+data/unprocessed/qrels.txt
+```
+
+These files are used by the retrieval evaluation code and by the final
+search pipeline. The qrels written by this script are already mapped; do
+not apply the relevance mapping to them a second time.
+
+### 5.2 Preprocess the documents and queries
+
+Run:
+
+``` bash
 python preprocessing.py
 ```
 
-### Expected Output
+The preprocessing pipeline includes:
 
-```text
-data/
-└── preprocessed/
-    ├── documents_processed.csv
-    └── queries_processed.csv
+-   Unicode NFKC normalization
+-   Tokenization
+-   Stopword removal
+-   Porter stemming
+
+It creates:
+
+``` text
+data/preprocessed/documents_processed.csv
+data/preprocessed/queries_processed.csv
 ```
 
-The processed document file contains the tokenized and stemmed document fields, while the processed query file contains the corresponding query tokens.
-
----
-
-## 5. Feature Extraction and Dataset Construction
-
-### 5.1 Feature Extraction
+### 5.3 Build the feature dataset
 
 The system extracts **110 numerical features** for each query-document pair.
 
@@ -154,11 +190,7 @@ Features are calculated across five document representations:
 4. Bibliography
 5. Whole document
 
-Each representation contributes 22 features.
-
-### Feature Categories
-
-The extracted features describe the relationship between a query and a document. They include:
+Each representation contributes 22 features. The extracted features describe the relationship between a query and a document. They include:
 
 - Term frequency statistics.
 - Logarithmic term frequency.
@@ -170,11 +202,9 @@ The extracted features describe the relationship between a query and a document.
 - Boolean OR and AND matching features.
 - Document and query statistics.
 
-### 5.2 Building the Training Dataset
-
 Run:
 
-```bash
+``` bash
 python build_dataset.py
 ```
 
@@ -187,26 +217,14 @@ This stage:
 5. Assigns relevance `0` to unjudged pairs, according to the project's assumption.
 6. Combines the features and relevance labels into a training dataset.
 
-**Output:**
+The generated dataset is saved to:
 
-```text
-data/
-└── features/
-    └── dataset.csv
+``` text
+data/features/dataset.csv
 ```
 
-### Dataset Format
-
-Each row represents one query-document pair.
-
-| Column | Description |
-|---|---|
-| `qid` | Query ID |
-| `docid` | Document ID |
-| Feature columns | 110 numerical query-document features |
-| `relevance` | Ground-truth relevance label |
-
-This dataset is shared by the three Learning-to-Rank models.
+The same feature-extraction approach is used when ranking retrieved
+candidates in the final hybrid pipeline.
 
 ---
 
@@ -320,47 +338,29 @@ The optimization process uses:
 
 The best hyperparameters are selected based on validation performance.
 
-### 7.4 Training the Models
-
-Navigate to the `experiments` directory from the project root:
-
-```bash
-cd experiments
-```
+### 7.4 Training and Comparing the Models
 
 Run each model independently:
 
 **Train Pairwise Linear SVM:**
 
 ```bash
-python Pairwise_Linear_Ranking_SVM.py
+python experiments/Pairwise_Linear_Ranking_SVM.py
 ```
 
 **Train XGBoost Rank:Pairwise:**
 
 ```bash
-python Pairwise_XGBoost_Rank.py
+python experiments/Pairwise_XGBoost_Rank.py
 ```
 
 **Train LightGBM LambdaMART:**
 
 ```bash
-python lambdamart.py
+python experiments/lambdamart.py
 ```
 
 Each script performs the corresponding model training and saves the trained model and relevant training results.
-
-After running all three scripts, the trained models and evaluation outputs will be available for comparison.
-
----
-
-## 8. Model Evaluation and Comparison
-
-After running all three scripts, return to the project root directory:
-
-```bash
-cd ..
-```
 
 Then proceed to model evaluation and comparison using `compare_models.py`.
 
@@ -376,11 +376,59 @@ The script:
 4. Computes the ranking metrics for every ranker.
 5. Runs paired Wilcoxon signed-rank tests on per-query results.
 
-### 8.1 BM25 Baseline
+---
 
-The baseline ranks documents by the whole-document BM25 feature alone (`whole_document_bm25`), with no learning. It uses the same test queries and the same evaluation code as the learned models, so it shows how much learning adds over a strong lexical retrieval function.
+## 8. Retrieval Methods and Candidate Generation
 
-### 8.2 Evaluation Metrics
+After training and comparing the three learning-to-rank models, a retrieval stage was introduced to make the system more practical and efficient. A learning-to-rank model requires query-document feature vectors to score and rank documents. However, extracting features and ranking every document in the collection for each query can be computationally expensive.
+
+To address this, the project adopts a **two-stage retrieval and ranking architecture**. First, a retrieval method identifies a smaller set of potentially relevant documents for a given query. These candidate documents are then passed to the trained LambdaMART model, which uses the extracted features to produce the final ranking.
+
+Three retrieval approaches were implemented:
+
+- **BM25 Retrieval:** A traditional lexical retrieval method that ranks documents based on query-term matching, term frequency, inverse document frequency, and document length. It provides keyword-based document retrieval.
+
+- **Dense Retrieval:** Uses the `all-MiniLM-L6-v2` sentence-transformer model to convert queries and documents into dense vector embeddings. FAISS enables efficient similarity search, helping retrieve semantically related documents even when they do not contain the exact query terms.
+
+- **Hybrid Retrieval:** Combines BM25's keyword-based matching with dense retrieval's semantic similarity. Reciprocal Rank Fusion (RRF) merges the rankings produced by both methods into a unified candidate list.
+
+### 8.1 Running Retrieval Tests
+
+Run the retrieval tests from the project root directory:
+
+``` bash
+python -m pytest retrieval/tests/ -v
+```
+
+This runs the retrieval test suite and displays the result of each test, helping verify that the retrieval components work as expected.
+
+### 8.2 Running Retrieval Evaluation
+After preparing the unprocessed and preprocessed CSV files, run:
+
+``` bash
+python -m retrieval.evaluation
+```
+
+This evaluates BM25, Dense, and Hybrid retrieval over the Cranfield queries. The retrieval evaluation results are saved in the retrieval results directory.
+
+### 8.3 Running Hybrid Retrieval + LambdaMART Evaluation
+After training the LambdaMART model and preparing the required data files, run:
+
+```bash
+python -m experiments.hybrid_retrieval_lambdamart_tuned
+```
+
+This evaluates the hybrid retrieval and LambdaMART reranking pipeline against the standalone LambdaMART approach.
+
+The final pipeline uses **Hybrid Retrieval followed by LambdaMART reranking**. This combines the strengths of lexical and semantic search while allowing the learning-to-rank model to refine the order of the retrieved candidates using its 110 extracted features.
+
+This two-stage design separates **candidate generation** from **final ranking**, avoiding the need to process the entire document collection with the learning-to-rank model for every query.
+
+---
+
+## 9. Evaluation
+
+### 9.1 Evaluation Metrics
 
 | Metric | Description |
 |---|---|
@@ -395,202 +443,133 @@ For MAP, MRR, Precision and Recall, relevance is binary (`relevance > 0`). For n
 
 **Tie-breaking:** when documents receive equal scores, the less relevant document is ranked first (pessimistic tie-breaking). This matters on Cranfield, where many documents share no terms with a query and score identically (about 36% of test rows have a BM25 score of 0). Ties therefore never inflate the results.
 
-### 8.3 Results on the Held-Out Test Queries (45 queries, 63,000 query-document pairs)
+### 9.2 Learning-to-Rank Model Comparison
+
+The following table presents the performance of the three trained learning-to-rank models and the BM25 baseline on 45 held-out test queries, containing 63,000 query-document pairs.
 
 | Rank | Ranker | MAP | MRR | P@5 | P@10 | Recall@5 | Recall@10 | nDCG@5 | nDCG@10 | Pairwise Acc. |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | 1 | LightGBM LambdaMART | 0.3784 | 0.6568 | **0.4222** | **0.2911** | 0.3693 | **0.4952** | 0.4396 | **0.4695** | 0.9146 |
 | 2 | XGBoost Rank:Pairwise | **0.3821** | **0.6849** | **0.4222** | 0.2756 | **0.3934** | 0.4734 | **0.4551** | 0.4628 | **0.9227** |
-| 3 | BM25 (baseline) | 0.3776 | 0.6297 | 0.3778 | 0.2756 | 0.3792 | 0.4669 | 0.4262 | 0.4560 | 0.9161 |
+| 3 | BM25 (Baseline) | 0.3776 | 0.6297 | 0.3778 | 0.2756 | 0.3792 | 0.4669 | 0.4262 | 0.4560 | 0.9161 |
 | 4 | Linear SVM | 0.3772 | 0.6712 | 0.3822 | 0.2733 | 0.3544 | 0.4707 | 0.4129 | 0.4479 | 0.9197 |
 
-*Rows are ordered by nDCG@10. The best value in each column is in bold.*
+**Discussion:**
 
-### 8.4 Statistical Significance (paired Wilcoxon signed-rank test)
+- XGBoost achieves the highest MAP, MRR, Recall@5, nDCG@5, and pairwise accuracy.
+- LambdaMART achieves the highest P@10, Recall@10, and nDCG@10, making it a practical choice for the final ranking stage.
+- Linear SVM provides a pairwise learning-to-rank baseline.
+- BM25 serves as the traditional retrieval baseline for comparison.
 
-Per-query nDCG@10 and MAP are compared with a paired Wilcoxon signed-rank test over the 45 test queries (`significance_tests.csv`).
+Although the models perform differently across evaluation metrics, the differences are relatively small. LambdaMART was selected for the final pipeline based on its performance across the top-10 ranking metrics.
 
-**nDCG@10**
+### 9.3 Retrieval-Only Comparison
 
-| Comparison (A vs B) | Mean difference (A - B) | Queries A better / B better / tied | p-value | Significant at 0.05 |
-|---|---:|:---:|---:|:---:|
-| LightGBM LambdaMART vs BM25 | +0.0135 | 21 / 16 / 8 | 0.455 | No |
-| XGBoost Rank:Pairwise vs BM25 | +0.0068 | 20 / 17 / 8 | 0.603 | No |
-| Linear SVM vs BM25 | -0.0081 | 19 / 16 / 10 | 0.974 | No |
-| LightGBM LambdaMART vs XGBoost Rank:Pairwise | +0.0067 | 19 / 18 / 8 | 0.712 | No |
-| LightGBM LambdaMART vs Linear SVM | +0.0216 | 21 / 13 / 11 | 0.153 | No |
-| XGBoost Rank:Pairwise vs Linear SVM | +0.0149 | 22 / 12 / 11 | 0.074 | No |
+This experiment evaluates three candidate retrieval approaches: BM25, Dense Retrieval, and Hybrid Retrieval. All methods are evaluated over 225 queries at a retrieval cutoff of 100 documents.
 
-**MAP**
+| Method | Precision@100 | Recall@100 | Hit Rate@100 | MRR@100 | MAP@100 | nDCG@100 | Latency (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| BM25 | 0.050400 | 0.750372 | 0.973333 | 0.543018 | 0.312509 | 0.472666 | **2.843917** |
+| Dense | 0.052800 | 0.783544 | **0.982222** | 0.539887 | 0.322170 | 0.477979 | 8.493536 |
+| Hybrid | **0.053689** | **0.791144** | 0.968889 | **0.582280** | **0.352677** | **0.509004** | 13.739648 |
 
-| Comparison (A vs B) | Mean difference (A - B) | Queries A better / B better / tied | p-value | Significant at 0.05 |
-|---|---:|:---:|---:|:---:|
-| LightGBM LambdaMART vs BM25 | +0.0007 | 25 / 18 / 2 | 0.507 | No |
-| XGBoost Rank:Pairwise vs BM25 | +0.0045 | 27 / 17 / 1 | 0.318 | No |
-| Linear SVM vs BM25 | -0.0004 | 22 / 20 / 3 | 0.703 | No |
-| LightGBM LambdaMART vs XGBoost Rank:Pairwise | +0.0037 | 18 / 24 / 3 | 0.544 | No |
-| LightGBM LambdaMART vs Linear SVM | +0.0012 | 19 / 24 / 2 | 0.837 | No |
-| XGBoost Rank:Pairwise vs Linear SVM | +0.0049 | 25 / 18 / 2 | 0.378 | No |
+**Discussion:**
 
-*p-values are not corrected for multiple comparisons. No difference is significant even without correction.*
+- BM25 provides fast lexical retrieval based on query-term matching.
+- Dense retrieval uses semantic similarity to identify documents that may be relevant even when they do not share the exact query terms.
+- Hybrid retrieval combines both approaches using Reciprocal Rank Fusion (RRF).
+- The retrieval methods provide different trade-offs between lexical matching, semantic similarity, and computational cost.
 
-### 8.5 Result Analysis
+Hybrid retrieval is used in the final pipeline to combine keyword-based and semantic candidate generation before applying LambdaMART reranking.
 
-- **No learned model significantly outperforms BM25.** LightGBM LambdaMART has the highest nDCG@10 (0.4695 vs 0.4560 for BM25), but the gain of 0.0135 is not statistically significant (p = 0.455). The same holds for XGBoost and for MAP, where all four rankers are within 0.005 of each other.
-- **The learned models differ little from one another.** The largest nDCG@10 gap is between XGBoost and the Linear SVM (+0.0149, p = 0.074), which comes closest to significance but does not reach it.
-- **Where the tree models show an edge.** Both boosted models have a higher P@5 than BM25 (0.4222 vs 0.3778) and a higher nDCG@5 (0.4396 and 0.4551 vs 0.4262). This is the largest observed gap, but it was not tested for significance, so it should be treated as a possible trend only.
-- **LightGBM LambdaMART** leads on P@10, Recall@10 and nDCG@10, which are the top-10 metrics.
-- **XGBoost Rank:Pairwise** leads on MAP, MRR, Recall@5, nDCG@5 and pairwise accuracy.
-- **Linear SVM** performs about the same as BM25, with no consistent advantage. It scores above BM25 on some metrics (MRR, P@5, Recall@10) and below on others (MAP, nDCG@5, nDCG@10).
-- **Pairwise accuracy is not informative here.** All rankers score about 0.91 to 0.92, including BM25, because most of the counted pairs are relevant-vs-irrelevant pairs that are easy to order.
-- **Why the gains are small.** Cranfield is small, BM25 is a strong baseline on it, and many of the 110 features are themselves BM25 or TF-IDF variants, so the learned models start with little extra signal beyond what BM25 already captures.
+### 9.4 Hybrid Retrieval + LambdaMART Comparison
 
-### 8.6 Final Model Selection
+The final experiment compares the standalone LambdaMART ranking approach with the proposed Hybrid Retrieval + LambdaMART pipeline. Both approaches are evaluated at a cutoff of 30 over 45 held-out queries.
 
-LightGBM LambdaMART is used in the search application because it has the highest test nDCG@10 among the learned models and the best top-10 precision and recall. The margin over XGBoost (p = 0.712) and over BM25 (p = 0.455) is not statistically significant, so the choice is a practical one rather than evidence that LambdaMART is better. Selecting on the test set is also a limitation. The cross-validation scores stored in each model's metadata (`best_cv_ndcg_at_10` and the equivalents) are the more appropriate basis for selection.
+| Metric | LambdaMART | Hybrid + LambdaMART |
+|---|---:|---:|
+| Precision@30 | 0.140000 | **0.142222** |
+| Recall@30 | 0.646591 | **0.651338** |
+| F1@30 | 0.214233 | **0.217247** |
+| Hit Rate@30 | **1.000000** | **1.000000** |
+| MRR@30 | 0.656813 | **0.656861** |
+| MAP@30 | 0.361413 | **0.362498** |
+| nDCG@30 | 0.513946 | **0.516111** |
+| Candidate Recall@100 | N/A | **0.782451** |
+| Documents ranked | 1400 | 100 |
+| Latency (ms) | **12.924507** | 25.844636 |
 
-### 8.7 Generated Outputs
+**Discussion:**
 
-```text
-model/model_comparison/
-├── model_comparison.csv       # mean metrics per ranker, including BM25
-├── per_query_metrics.csv      # per-query metrics for every ranker
-├── significance_tests.csv     # paired Wilcoxon results
-└── ranked_test_documents.csv  # ranked test documents (large; not committed)
-```
+- Hybrid Retrieval + LambdaMART achieves slightly higher values across the reported ranking metrics.
+- Both approaches achieve the same Hit Rate@30.
+- Candidate Recall@100 of 0.782451 indicates that the retrieval stage finds approximately 78.25% of the judged relevant documents on average, according to the experiment's calculation.
+- The hybrid pipeline processes a smaller candidate set of 100 documents rather than ranking all 1,400 documents.
+- The additional retrieval stage increases measured latency because it combines lexical retrieval, dense retrieval, and LambdaMART reranking.
 
-### 8.8 Limitations
+Overall, the final system demonstrates how combining hybrid candidate retrieval with learning-to-rank reranking can improve the ranking pipeline. However, the improvements are modest and should not be interpreted as statistically significant without a dedicated significance test for this specific comparison.
 
-- **Small test set:** one query-level split with 45 test queries. A different split could change the ranking of the models. Repeated splits or nested cross-validation would give more reliable estimates.
-- **Unjudged = non-relevant:** unjudged documents are labeled 0, which may penalize rankers that retrieve relevant but unjudged documents.
-- **Baseline definition:** the baseline uses the project's own whole-document BM25 feature, not an independently tuned BM25 implementation.
-- **Multiple comparisons:** the reported p-values are uncorrected, and only nDCG@10 and MAP were tested.
-- **Model selection on the test set:** the final model was chosen using test nDCG@10, although the differences are within noise.
-
-## 9. Running the Search Application
-
-After comparing the three models, the selected **LightGBM LambdaMART model** is used in the final search application.
-
-The application is implemented in `main.py` and loads the saved model from `model / lambdamart / lambdamart_model.joblib`
-
-### 9.1 Interactive Search
-
-Run:
-
-```bash
-python main.py
-```
-
-Enter a free-text query when prompted. The application retrieves the top 10 documents by default.
-
-### 9.2 Single Free-Text Query
-
-```bash
-python main.py --query "Aircraft structural design"
-```
-
-### 9.3 Batch Query Search
-
-Create a text file containing one query per line:
-
-```text
-Aircraft structural design
-Aerodynamic characteristics of wings
-Jet engine performance
-```
-
-Run:
-
-```bash
-python main.py --query-file queries.txt
-```
-
-### 9.4 Retrieve a Custom Number of Results
-
-For example, retrieve the top 20 documents:
-
-```bash
-python main.py --query "Aircraft structural design" --top-k 20
-```
-
-### 9.5 Specify an Output File
-
-```bash
-python main.py --query "Aircraft structural design" --output results.txt
-```
-
-### How Search Works
-
-For each submitted query, the application:
-
-1. Accepts a free-text query from the user.
-2. Applies the same preprocessing pipeline used during training.
-3. Loads the preprocessed Cranfield document collection.
-4. Extracts the 110 query-document features for every document.
-5. Uses the trained LambdaMART model to predict a ranking score for each document.
-6. Sorts documents by their predicted scores in descending order.
-7. Returns the requested top-K document IDs.
-
-The application ranks the full collection of 1,400 documents without using a separate candidate-retrieval stage.
-
-**Note:** Cranfield query IDs are used during model training and evaluation. However, the final search application accepts arbitrary free-text queries, so users do not need to provide an existing Cranfield query ID.
+**Note:** The three experiments use different evaluation cutoffs and test settings. Their metrics should therefore be interpreted within their respective experiments rather than compared directly across tables.
 
 ---
 
-## 10. Important Implementation Considerations
+## 10. Run the final search system
 
-- **Query-level splitting:** Training and testing are separated by query ID to prevent query leakage.
-- **Query grouping:** Documents belonging to the same query are kept together during ranking-model training and cross-validation.
-- **Consistent feature extraction:** The feature definitions, feature order, and extraction configuration must remain identical between training and inference.
-- **Consistent preprocessing:** Documents and user queries must undergo the same text-processing operations.
-- **Relevance ordering:** Original graded relevance labels are preserved for training and nDCG evaluation.
-- **Unjudged documents:** Unjudged query-document pairs are assigned relevance `0`, which is an experimental assumption.
-- **Ranking inference:** The LambdaMART model predicts a score for each query-document pair. Documents are sorted by these scores to produce the final ranking.
-- **Full collection ranking:** The current search application scores all 1,400 documents rather than retrieving candidates from a separate first-stage retrieval system.
+The final `main.py` runs hybrid retrieval followed by LambdaMART
+reranking. It requires the relevant prepared document files and trained
+LambdaMART model artifacts to exist.
 
----
+Example:
 
-## 11. Future Improvements
+``` bash
+python main.py --query "information retrieval using relevance feedback"
+```
 
-Several extensions could further improve the system:
+Other supported arguments:
 
-- Perform feature ablation studies to understand the contribution of individual feature groups.
-- Explore alternative feature engineering techniques.
-- Investigate more sophisticated approaches to handling unjudged documents.
-- Introduce a first-stage retrieval component for larger document collections.
-- Add a cross-encoder model for neural reranking.
-- Compare additional Learning-to-Rank algorithms.
-- Develop a web-based search interface.
-- Extend the system to larger and more diverse information retrieval datasets.
+``` bash
+python main.py --query "your search query" --top-k 10
+python main.py --query-file path/to/queries.txt --top-k 10
+python main.py --query "your search query" --top-k 20 --output results.txt
+```
 
----
+The default output contains the original query, processed query,
+document IDs, and ranking scores. LambdaMART scores may be negative;
+they are ranking scores and should not be interpreted as probabilities.
 
-## 12. Technologies Used
-
-| Technology | Purpose |
-|---|---|
-| Python | Core implementation |
-| Pandas and NumPy | Data processing and numerical computation |
-| NLTK | Text preprocessing and stemming |
-| Scikit-learn | Linear SVM, preprocessing, and evaluation |
-| XGBoost | Pairwise Learning-to-Rank |
-| LightGBM | LambdaMART ranking |
-| Optuna | Hyperparameter optimization |
-| Joblib | Model serialization |
-| SciPy | Paired Wilcoxon significance tests
+The final pipeline uses a candidate pool of 100, Reciprocal Rank Fusion
+with `k=60`, and the MiniLM model
+`sentence-transformers/all-MiniLM-L6-v2`.
 
 ---
 
-## 13. Conclusion
+## 11. Limitations and future work
 
-This project presents an end-to-end Learning-to-Rank framework for information retrieval using the Cranfield dataset.
+-   The reported improvements from hybrid retrieval plus LambdaMART are
+    modest.
+-   The final reranking pipeline has higher measured latency than
+    LambdaMART alone in the reported experiment.
+-   Candidate Recall@100 shows that the candidate-generation stage does
+    not retrieve every judged relevant document.
+-   Statistical significance was not established for the model
+    comparisons recorded in the project.
+-   The dependency versions are not pinned in the supplied
+    `requirements.txt`; using a tested environment or a pinned
+    requirements file would improve reproducibility.
+-   Future experiments could explore additional embedding models,
+    candidate-pool sizes, feature sets, and ranking-model parameters.
+-   Evaluation should continue to use clearly stated cutoffs and
+    consistent test splits.
 
-By implementing Pairwise Linear SVM, XGBoost Rank:Pairwise, and LightGBM LambdaMART, the project explores different machine learning approaches to learning relevance relationships between queries and documents.
+---
 
-The three models are trained and evaluated using query-document features and relevance judgments. Their performance is compared using standard information retrieval metrics, including MAP, MRR, Precision, Recall, and nDCG.
+## 12. Conclusion
 
-Based on the experimental results, LightGBM LambdaMART is selected for the final search application because of its stronger nDCG@10, P@10, and Recall@10 performance.
+This project implements a Cranfield-based learning-to-rank workflow,
+compares pairwise and listwise ranking approaches, evaluates lexical,
+dense, and hybrid retrieval, and combines hybrid candidate retrieval
+with LambdaMART reranking. The recorded experiments show that hybrid
+retrieval performs best on several retrieval metrics, while the final
+hybrid reranking pipeline gives small improvements over LambdaMART alone
+at the cost of increased latency.
 
-The final application integrates the trained LambdaMART model into a free-text search interface, allowing users to submit queries and retrieve the top-ranked documents from the Cranfield collection.
-
-Overall, this project demonstrates how traditional information retrieval features and machine learning-based ranking algorithms can be combined to build a complete document retrieval and ranking system.
