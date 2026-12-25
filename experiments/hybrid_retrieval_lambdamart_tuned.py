@@ -12,6 +12,7 @@ from retrieval.bm25_retriever import BM25Retriever
 from retrieval.dense_retriever import DenseRetriever
 from retrieval.hybrid_retriever import HybridRetriever
 
+from scipy.stats import wilcoxon
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -732,6 +733,95 @@ def evaluate(
     return pd.DataFrame(all_results)
 
 
+def paired_wilcoxon_test(per_query_df):
+    """
+    Compares standalone LambdaMART against Hybrid + LambdaMART
+    using paired per-query Wilcoxon signed-rank tests.
+    """
+
+    metrics = [
+        "ndcg@30",
+        "map@30",
+        "mrr@30",
+        "precision@30",
+        "recall@30"
+    ]
+
+    model_a = "Hybrid + LambdaMART"
+    model_b = "LambdaMART"
+
+    rows = []
+
+    for metric in metrics:
+
+        table = per_query_df.pivot(
+            index="qid",
+            columns="method",
+            values=metric
+        )
+
+        # Use only queries evaluated by both systems.
+        table = table.dropna(
+            subset=[model_a, model_b]
+        )
+
+        x = table[model_a].to_numpy(dtype=float)
+        y = table[model_b].to_numpy(dtype=float)
+
+        diff = x - y
+
+        if len(diff) == 0 or np.allclose(diff, 0):
+
+            statistic = np.nan
+            p_value = np.nan
+
+        else:
+
+            statistic, p_value = wilcoxon(
+                x,
+                y,
+                alternative="two-sided"
+            )
+
+        rows.append({
+
+            "metric": metric,
+
+            "model_A": model_a,
+
+            "model_B": model_b,
+
+            "n_queries": len(diff),
+
+            "mean_A": x.mean() if len(x) else np.nan,
+
+            "mean_B": y.mean() if len(y) else np.nan,
+
+            "mean_diff (A-B)": (
+                diff.mean() if len(diff) else np.nan
+            ),
+
+            "queries_A_better": int((diff > 0).sum()),
+
+            "queries_B_better": int((diff < 0).sum()),
+
+            "queries_tied": int(np.isclose(diff, 0).sum()),
+
+            "statistic": statistic,
+
+            "p_value": p_value,
+
+            "significant@0.05": (
+                bool(p_value < 0.05)
+                if not np.isnan(p_value)
+                else False
+            )
+
+        })
+
+    return pd.DataFrame(rows)
+
+
 def main():
 
     print("=" * 65)
@@ -841,6 +931,35 @@ def main():
     summary.to_csv(
         summary_path,
         index=False
+    )
+
+    # Perform paired Wilcoxon significance tests.
+
+    significance_results = paired_wilcoxon_test(results)
+
+    significance_path = (
+        OUTPUT_DIR / "significance_tests.csv"
+    )
+
+    significance_results.to_csv(
+        significance_path,
+        index=False
+    )
+
+    print("\n" + "=" * 65)
+    print("STATISTICAL SIGNIFICANCE TEST RESULTS")
+    print("=" * 65)
+
+    print(
+        significance_results.to_string(
+            index=False,
+            float_format=lambda x: f"{x:.6f}"
+        )
+    )
+
+    print(
+        "\nSignificance results saved:",
+        significance_path
     )
 
     print("\nResults saved successfully.")

@@ -470,7 +470,7 @@ The final experiment compares the standalone LambdaMART ranking approach with th
 | nDCG@30 | 0.513946 | **0.516111** |
 | Candidate Recall@100 | N/A | **0.782451** |
 | Documents ranked | 1400 | 100 |
-| Latency (ms) | **12.924507** | 25.844636 |
+| Latency (ms) | **11.751931** | 24.272093 |
 
 **Discussion:**
 
@@ -480,9 +480,57 @@ The final experiment compares the standalone LambdaMART ranking approach with th
 - The hybrid pipeline processes a smaller candidate set of 100 documents rather than ranking all 1,400 documents.
 - The additional retrieval stage increases measured latency because it combines lexical retrieval, dense retrieval, and LambdaMART reranking.
 
-Overall, the final system demonstrates how combining hybrid candidate retrieval with learning-to-rank reranking can improve the ranking pipeline. However, the improvements are modest and should not be interpreted as statistically significant without a dedicated significance test for this specific comparison.
+### 9.5 Statistical Significance Testing
 
-**Note:** The three experiments use different evaluation cutoffs and test settings. Their metrics should therefore be interpreted within their respective experiments rather than compared directly across tables.
+Paired Wilcoxon signed-rank tests were conducted to assess whether the observed performance differences between the ranking models were statistically significant.
+
+The tests were performed using per-query evaluation results from the same 45 held-out test queries. For the initial model comparison, nDCG@10 and MAP were evaluated. For the comparison between standalone LambdaMART and Hybrid Retrieval + LambdaMART, five metrics were evaluated at a cutoff of 30.
+
+#### 9.5.1 Learning-to-Rank Model Comparison
+
+The first set of tests compared Linear SVM, XGBoost Rank:Pairwise and LightGBM LambdaMART against the BM25 baseline and against one another.
+
+| Metric | Model A | Model B | Mean Difference (A-B) | p-value | Significant |
+|---|---|---|---:|---:|---|
+| nDCG@10 | Linear SVM | BM25 | -0.008059 | 0.973867 | No |
+| nDCG@10 | XGBoost Rank:Pairwise | BM25 | +0.006817 | 0.602731 | No |
+| nDCG@10 | LightGBM LambdaMART | BM25 | +0.013502 | 0.455202 | No |
+| nDCG@10 | Linear SVM | XGBoost Rank:Pairwise | -0.014876 | 0.074004 | No |
+| nDCG@10 | Linear SVM | LightGBM LambdaMART | -0.021562 | 0.153419 | No |
+| nDCG@10 | XGBoost Rank:Pairwise | LightGBM LambdaMART | -0.006686 | 0.711670 | No |
+| MAP | Linear SVM | BM25 | -0.000415 | 0.702935 | No |
+| MAP | XGBoost Rank:Pairwise | BM25 | +0.004461 | 0.318372 | No |
+| MAP | LightGBM LambdaMART | BM25 | +0.000749 | 0.506612 | No |
+| MAP | Linear SVM | XGBoost Rank:Pairwise | -0.004876 | 0.378063 | No |
+| MAP | Linear SVM | LightGBM LambdaMART | -0.001164 | 0.837358 | No |
+| MAP | XGBoost Rank:Pairwise | LightGBM LambdaMART | +0.003712 | 0.544231 | No |
+
+None of the comparisons reached statistical significance at the 0.05 level. Although XGBoost Rank:Pairwise achieved the highest MAP, and LightGBM LambdaMART achieved the highest nDCG@10 among the learned ranking models, the observed differences were not statistically significant.
+
+#### 9.5.2 Hybrid Retrieval + LambdaMART Comparison
+
+The second set of tests compared standalone LightGBM LambdaMART against Hybrid Retrieval + LambdaMART using the same 45 held-out test queries.
+
+| Metric | Hybrid + LambdaMART | LambdaMART | Mean Difference | p-value | Significant |
+|---|---:|---:|---:|---:|---|
+| nDCG@30 | 0.516111 | 0.513946 | +0.002165 | 0.003346 | Yes |
+| MAP@30 | 0.362498 | 0.361413 | +0.001085 | 0.003346 | Yes |
+| MRR@30 | 0.656861 | 0.656813 | +0.000048 | 0.317311 | No |
+| Precision@30 | 0.142222 | 0.140000 | +0.002222 | 0.083265 | No |
+| Recall@30 | 0.651338 | 0.646591 | +0.004746 | 0.108809 | No |
+
+Hybrid Retrieval + LambdaMART achieved statistically significant improvements in nDCG@30 and MAP@30 compared with standalone LambdaMART. However, the differences in MRR@30, Precision@30 and Recall@30 were not statistically significant at the 0.05 level.
+
+#### 9.5.3 Overall Discussion
+
+The significance tests provide two main observations:
+
+- **Initial model comparison:** No statistically significant differences were found between the learned ranking models and BM25, or between the learned ranking models themselves, based on MAP and nDCG@10.
+- **Hybrid ranking comparison:** Hybrid Retrieval + LambdaMART achieved statistically significant improvements in nDCG@30 and MAP@30 over standalone LambdaMART, suggesting that hybrid candidate generation can improve the quality of the final ranking.
+
+These findings indicate that the benefits of hybrid retrieval are more evident when it is combined with a learning-to-rank model than when considering the initial ranking models alone.
+
+All tests used an unadjusted significance threshold of 0.05. Since multiple metrics and model comparisons were tested, the p-values should be interpreted with caution. A multiple-comparison correction, such as the Holm procedure, would be appropriate for formal significance claims across all tests.
 
 ---
 
@@ -520,7 +568,8 @@ with `k=60`, and the MiniLM model
 
 Although the proposed system demonstrates the benefits of combining lexical retrieval, semantic retrieval, and learning-to-rank, some limitations remain:
 
-- The improvements achieved by Hybrid Retrieval + LambdaMART over standalone LambdaMART are modest.
+- The improvements achieved by Hybrid Retrieval + LambdaMART over standalone LambdaMART are relatively small in absolute terms, despite being statistically significant for nDCG@30 and MAP@30.
+- Improvements in MRR@30, Precision@30, and Recall@30 were not statistically significant, indicating that the benefits of hybrid candidate generation are not equally evident across all ranking metrics.
 - The final reranking pipeline has higher measured latency because it combines BM25 retrieval, dense retrieval, and LambdaMART reranking.
 - Candidate Recall@100 indicates that the retrieval stage does not identify every judged relevant document, which limits the documents available to the reranking model.
 - The system depends on the quality of the sentence-transformer embeddings and the selected candidate-pool size.
@@ -535,7 +584,6 @@ This project implements a learning-to-rank information retrieval system using th
 
 An important outcome of this work is the ability to retrieve documents based not only on exact keyword matches but also on **semantic similarity**. Dense retrieval using the Sentence-Transformer model helps identify potentially relevant documents even when they use different words or expressions to describe concepts related to the query. By combining dense retrieval with BM25 through Reciprocal Rank Fusion (RRF), the hybrid approach captures both keyword-based and semantic relevance.
 
-The experimental results show that hybrid retrieval achieves the strongest overall performance across several retrieval metrics. The final Hybrid Retrieval + LambdaMART pipeline also achieves small improvements over standalone LambdaMART across the reported ranking metrics, although these improvements have not been established as statistically significant.
+The experimental results show that hybrid retrieval achieves the strongest overall performance across several retrieval metrics. The final Hybrid Retrieval + LambdaMART pipeline also improves upon standalone LambdaMART across all five reported ranking metrics. Paired Wilcoxon signed-rank tests show that the improvements in nDCG@30 and MAP@30 are statistically significant, while the improvements in MRR@30, Precision@30, and Recall@30 are not statistically significant at the 0.05 level.
 
-Overall, the project demonstrates how combining **lexical matching, semantic understanding, and machine-learned ranking** can create a more flexible information retrieval system. It provides a foundation for further improvements in semantic search quality, ranking effectiveness, and computational efficiency.
-
+Overall, the project demonstrates how combining **lexical matching, semantic understanding, and machine-learned ranking** can improve information retrieval effectiveness. It provides a foundation for further improvements in semantic search quality, ranking effectiveness, and computational efficiency.
